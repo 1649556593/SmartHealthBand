@@ -19,6 +19,7 @@
  */
 
 #include "rgblcd.h"
+#include "esp_log.h"
 
 
 _rgblcd_dev rgbdev;                         /* 管理RGBLCD重要参数 */
@@ -32,6 +33,7 @@ esp_lcd_panel_handle_t panel_handle = NULL; /* RGBLCD句柄 */
 esp_lcd_panel_handle_t rgblcd_init(void)
 {
     rgbdev.id = lcddev.id;                      /* 读取LCD面板ID */
+    ESP_LOGI("rgblcd", "LCD panel ID: 0x%04X", (unsigned int)rgbdev.id);
 
     if (rgbdev.id == 0X4342)                    /* 4.3寸屏, 480*272 RGB屏 */
     {
@@ -56,6 +58,23 @@ esp_lcd_panel_handle_t rgblcd_init(void)
         rgbdev.vbp      = 32;                   /* 垂直后廊 */
         rgbdev.vfp      = 13;                   /* 垂直前廊 */
         rgbdev.pclk_hz  = 20 * 1000 * 1000;     /* 设置像素时钟 20Mhz */
+    }
+    else                                        /* 未识别到屏幕型号 */
+    {
+        /* 没接屏、排线未插好、或型号不在支持列表时,ID 会读成 0。
+         * 这时若直接往下走,pwidth/pheight 保持 0,显存大小为 0,
+         * esp_lcd_new_rgb_panel 分配失败,最终导致板子无限重启。
+         * 这里退回 480*272 默认参数,保证板子无屏也能正常启动。*/
+        ESP_LOGW("rgblcd", "panel ID 0x%04X unrecognized, fallback to 480x272", (unsigned int)rgbdev.id);
+        rgbdev.pwidth   = 480;
+        rgbdev.pheight  = 272;
+        rgbdev.hsw      = 4;
+        rgbdev.hbp      = 43;
+        rgbdev.hfp      = 8;
+        rgbdev.vsw      = 4;
+        rgbdev.vbp      = 12;
+        rgbdev.vfp      = 8;
+        rgbdev.pclk_hz  = 9 * 1000 * 1000;
     }
     // else if (rgbdev.id == 0x7084)               /* ATK-MD0700R-800480 */
     // {
@@ -104,7 +123,7 @@ esp_lcd_panel_handle_t rgblcd_init(void)
         .bounce_buffer_size_px = (rgbdev.id == 0X4384) ? 800 * 10 : 272 * 10,  /* 解决写spiflash时,抖动问题 */
     };
 
-    esp_lcd_new_rgb_panel(&panel_config, &panel_handle);/* 创建RGB对象 */
+    ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&panel_config, &panel_handle)); /* 创建RGB对象 */
  
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_handle)); /* 复位RGB屏 */
     
