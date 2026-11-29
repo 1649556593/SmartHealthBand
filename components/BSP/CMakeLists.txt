@@ -1,5 +1,6 @@
 set(src_dirs
             LED
+            MPU6050
             MYIIC
             XL9555
             RGBLCD
@@ -7,6 +8,7 @@ set(src_dirs
 
 set(include_dirs
             LED
+            MPU6050
             MYIIC
             XL9555
             RGBLCD
