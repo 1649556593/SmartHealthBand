@@ -148,6 +148,7 @@ void app_data_demo_tick(void);                                  /* 生成一秒�
 void app_data_demo_set_enabled(bool en);                        /* 是否启用测试数据(接真实传感器时关掉) */
 bool app_data_demo_enabled(void);
 void app_data_set_real_sport(bool en);                          /* true: 运动数据由真实计步服务驱动，demo 不覆写步数 */
+void app_data_set_real_temp(bool en);                           /* true: 体温由真实温度服务驱动，demo 不覆写体温 */
 
 /* 久坐提醒查询: 到达阈值后返回一次 true, 界面据此弹窗 */
 bool app_data_sit_alert_pending(void);
