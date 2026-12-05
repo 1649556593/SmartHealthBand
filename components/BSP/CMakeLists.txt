@@ -2,6 +2,7 @@ set(src_dirs
             LED
             MPU6050
             MYIIC
+            PEDOMETER
             XL9555
             RGBLCD
             TOUCH)
@@ -10,6 +11,7 @@ set(include_dirs
             LED
             MPU6050
             MYIIC
+            PEDOMETER
             XL9555
             RGBLCD
             TOUCH)

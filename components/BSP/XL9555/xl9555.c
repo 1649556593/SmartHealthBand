@@ -208,6 +208,11 @@ esp_err_t xl9555_init(void)
 {
     uint8_t r_data[2];
 
+    if (xl9555_handle != NULL)
+    {
+        return ESP_OK;
+    }
+
     /* 未调用myiic_init初始化IIC */
     if (bus_handle == NULL)
     {

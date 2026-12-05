@@ -19,12 +19,14 @@
  */
 
 #include "led.h"
+#include <stdbool.h>
 
 
 /* 当前"感知亮度"（0 ~ LED0_BRIGHT_MAX）。
  * 渐变需要知道起点，而 LEDC 寄存器里存的是经过 gamma 映射的占空比，
  * 反推回感知亮度不方便，所以这里自己缓存一份。 */
 static uint32_t s_brightness = 0;
+static bool     s_led_inited = false;
 
 
 /**
@@ -66,6 +68,11 @@ static uint32_t brightness_to_duty(uint32_t brightness)
  */
 void led_init(void)
 {
+    if (s_led_inited)
+    {
+        return;
+    }
+
     /* 1. 配置 LEDC 定时器：决定 PWM 频率和占空比分辨率 */
     ledc_timer_config_t timer_cfg = {
         .speed_mode      = LED0_LEDC_MODE,
@@ -93,6 +100,7 @@ void led_init(void)
     ESP_ERROR_CHECK(ledc_fade_func_install(0));
 
     s_brightness = 0;   /* 初始状态：熄灭 */
+    s_led_inited = true;
 }
 
 

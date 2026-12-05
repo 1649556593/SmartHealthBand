@@ -1,20 +1,7 @@
 /**
  ****************************************************************************************************
  * @file        lvgl_demo.c
- * @author      正点原子团队(ALIENTEK)
- * @version     V1.0
- * @date        2025-01-01
- * @brief       LVGL V8移植 实验
- * @license     Copyright (c) 2020-2032, 广州市星翼电子科技有限公司
- ****************************************************************************************************
- * @attention
- *
- * 实验平台:正点原子 ESP32-S3 开发板
- * 在线视频:www.yuanzige.com
- * 技术论坛:www.openedv.com
- * 公司网址:www.alientek.com
- * 购买地址:openedv.taobao.com
- *
+ * @brief       LVGL V8 显示与触摸移植层实现（4.3 寸 RGBLCD + GT9xxx + 1 ms 时基）
  ****************************************************************************************************
  */
 
@@ -23,7 +10,11 @@
 #include "touch.h"
 #include "esp_timer.h"
 #include "lvgl.h"
-#include "demos/lv_demos.h"
+#include "ui_app.h"
+
+/* 本文件内部静态函数声明（不暴露在头文件中） */
+static void increase_lvgl_tick(void *arg);
+static void lvgl_disp_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_map);
 
 
 /**
@@ -46,12 +37,8 @@ void lvgl_demo(void)
     ESP_ERROR_CHECK(esp_timer_create(&lvgl_tick_timer_args, &lvgl_tick_timer));     /* 创建定时器 */
     ESP_ERROR_CHECK(esp_timer_start_periodic(lvgl_tick_timer, 1 * 1000));           /* 启动定时器 */
 
-    /* 官方demo,需要在SDK Configuration中开启对应Demo */
-    lv_demo_music();      
-    // lv_demo_benchmark();
-    // lv_demo_widgets();
-    // lv_demo_stress();
-    // lv_demo_keypad_encoder();
+    /* 启动智能健康手环六页面 UI（通过 app_data 消费各服务层数据） */
+    ui_app_start();
 
     while (1)
     {

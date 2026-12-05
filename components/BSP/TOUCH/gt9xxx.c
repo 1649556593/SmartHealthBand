@@ -22,11 +22,13 @@
 */
 
 #include "gt9xxx.h"
+#include <stdbool.h>
 
+#define GT9XXX_I2C_TIMEOUT_MS   100     /* 有界超时，防止无屏/异常时卡死共享 I2C1 总线 */
 
 const char * gt9xxx_tag = "gt9xxx";
-i2c_master_bus_handle_t myiic1_bus_handle;     /* 总线句柄 */
 i2c_master_dev_handle_t gt9xxx_handle = NULL;
+static bool s_gt9xxx_ready = false;     /* 仅在触摸芯片识别成功后才允许扫描 */
 
 /* 注意: 除了GT9271支持10点触摸之外, 其他触摸芯片只支持 5点触摸 */
 uint8_t g_gt_tnum = 5;      /* 默认支持的触摸屏点数(5点触摸) */
@@ -54,7 +56,9 @@ esp_err_t gt9xxx_wr_reg(uint16_t reg, uint8_t *buf, uint8_t len)
 
     memcpy(wr_buf + 2, buf, len);     /* 拷贝数据至存储区当中 */
 
-    ret = i2c_master_transmit(gt9xxx_handle, wr_buf, 2 + len,-1);
+    myiic1_lock();
+    ret = i2c_master_transmit(gt9xxx_handle, wr_buf, 2 + len, GT9XXX_I2C_TIMEOUT_MS);
+    myiic1_unlock();
 
     free(wr_buf);                      /* 发送完成释放内存 */
 
@@ -70,32 +74,15 @@ esp_err_t gt9xxx_wr_reg(uint16_t reg, uint8_t *buf, uint8_t len)
  */
 esp_err_t gt9xxx_rd_reg(uint16_t reg, uint8_t *buf, uint8_t len)
 {
+    esp_err_t ret;
     uint8_t memaddr_buf[2];
     memaddr_buf[0]  = reg >> 8;
     memaddr_buf[1]  = reg & 0XFF;
 
-    return i2c_master_transmit_receive(gt9xxx_handle, memaddr_buf, sizeof(memaddr_buf), buf, len, -1);
-}
-
-/**
- * @brief       初始化MYIIC1
- * @param       无
- * @retval      ESP_OK:初始化成功
- */
-esp_err_t myiic1_init(void)
-{
-    i2c_master_bus_config_t i2c1_bus_config = {
-        .clk_source                     = I2C_CLK_SRC_DEFAULT,  /* 时钟源 */
-        .i2c_port                       = I2C_NUM_1,            /* I2C端口 */
-        .scl_io_num                     = GPIO_NUM_38,          /* SCL管脚 */
-        .sda_io_num                     = GPIO_NUM_39,          /* SDA管脚 */
-        .glitch_ignore_cnt              = 7,                    /* 故障周期 */
-        .flags.enable_internal_pullup   = true,                 /* 内部上拉 */
-    };
-    /* 新建I2C总线 */
-    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c1_bus_config, &myiic1_bus_handle));
-
-    return ESP_OK;
+    myiic1_lock();
+    ret = i2c_master_transmit_receive(gt9xxx_handle, memaddr_buf, sizeof(memaddr_buf), buf, len, GT9XXX_I2C_TIMEOUT_MS);
+    myiic1_unlock();
+    return ret;
 }
 
 /**
@@ -105,17 +92,25 @@ esp_err_t myiic1_init(void)
  */
 esp_err_t gt9xxx_init(void)
 {
-    uint8_t temp[5];
+    uint8_t temp[5] = {0};
 
-    myiic1_init();                                  /* IIC1初始化 */
+    s_gt9xxx_ready = false;
 
-    i2c_device_config_t gt9xxx_i2c_dev_conf = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,      /* 从机地址长度 */
-        .scl_speed_hz    = 400000,                  /* 传输速率 */
-        .device_address  = GT9XXX_DEV_ID,           /* 从机7位的地址 */
-    };
-    /* I2C总线上添加gt9xxx设备 */
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(myiic1_bus_handle, &gt9xxx_i2c_dev_conf, &gt9xxx_handle));
+    if (myiic1_init() != ESP_OK)                    /* 统一复用 BSP/MYIIC 管理的 I2C1 总线 */
+    {
+        return ESP_FAIL;
+    }
+
+    if (gt9xxx_handle == NULL)
+    {
+        i2c_device_config_t gt9xxx_i2c_dev_conf = {
+            .dev_addr_length = I2C_ADDR_BIT_LEN_7,      /* 从机地址长度 */
+            .scl_speed_hz    = IIC1_SPEED_CLK,          /* 与 I2C1 上其它器件统一 100kHz，避免切速毛刺 */
+            .device_address  = GT9XXX_DEV_ID,           /* 从机7位的地址 */
+        };
+        /* I2C总线上添加gt9xxx设备 */
+        ESP_ERROR_CHECK(i2c_master_bus_add_device(myiic1_bus_handle, &gt9xxx_i2c_dev_conf, &gt9xxx_handle));
+    }
 
     /* 以下是对CT_RST和CT_INT引脚做配置,同时会产生的时序决定了驱动IC的器件地址为0x14(某些芯片还会有另外一种时序,会使器件地址为0x5D) */
     gpio_config_t gpio_init_struct = {0};
@@ -136,11 +131,16 @@ esp_err_t gt9xxx_init(void)
 
     vTaskDelay(pdMS_TO_TICKS(100));
 
-    gt9xxx_rd_reg(GT9XXX_PID_REG, temp, 4);     /* 读取产品ID */
+    if (gt9xxx_rd_reg(GT9XXX_PID_REG, temp, 4) != ESP_OK)   /* 读取产品ID */
+    {
+        ESP_LOGW(gt9xxx_tag, "touch panel not detected on I2C1 (addr 0x%02X)", GT9XXX_DEV_ID);
+        return ESP_ERR_NOT_FOUND;
+    }
     temp[4] = 0;
     /* 判断一下是否是特定的触摸屏 */
     if (strcmp((char *)temp, "911") && strcmp((char *)temp, "9147") && strcmp((char *)temp, "1158") && strcmp((char *)temp, "9271") && strcmp((char *)temp, "928"))
     {
+        ESP_LOGW(gt9xxx_tag, "unsupported CTP PID: %s", temp);
         return 1;   /* 若不是触摸屏用到的GT911/9147/1158/9271，则初始化失败，需硬件查看触摸IC型号以及查看时序函数是否正确 */
     }
     ESP_LOGI("GT9XXX", "CTP:%s", temp);         /* 打印触摸屏驱动IC的ID */                      
@@ -158,6 +158,7 @@ esp_err_t gt9xxx_init(void)
     temp[0] = 0X00;
     gt9xxx_wr_reg(GT9XXX_CTRL_REG, temp, 1);    /* 结束复位, 进入读坐标状态 */
 
+    s_gt9xxx_ready = true;
     return ESP_OK;
 }
 
@@ -177,6 +178,11 @@ const uint16_t GT9XXX_TPX_TBL[10] =
  */
 uint8_t gt9xxx_scan(uint8_t mode)
 {
+    if (!s_gt9xxx_ready)
+    {
+        return 0;
+    }
+
     uint8_t buf[4];
     uint8_t i = 0;
     uint8_t res = 0;

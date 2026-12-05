@@ -1,7 +1,11 @@
 idf_component_register(
-    SRC_DIRS 
+    SRC_DIRS
         "."
+        "service"
         "APP"
-    INCLUDE_DIRS 
+        "APP/ui"
+    INCLUDE_DIRS
         "."
-        "APP")
+        "service"
+        "APP"
+        "APP/ui")

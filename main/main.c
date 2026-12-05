@@ -1,61 +1,67 @@
-/**
- ******************************************************************************
+﻿/**
+ ****************************************************************************************************
  * @file        main.c
- * @author      正点原子团队(ALIENTEK)
- * @version     V1.0
- * @date        2025-01-01
- * @brief       RGBLCD实验
- * @license     Copyright (c) 2020-2032, 广州市星翼电子科技有限公司
- ******************************************************************************
+ * @brief       ESP32-S3 智能健康手环主程序入口
+ ****************************************************************************************************
  * @attention
- * 
- * 实验平台:正点原子 ESP32-S3 开发板
- * 在线视频:www.yuanzige.com
- * 技术论坛:www.openedv.com
- * 公司网址:www.alientek.com
- * 购买地址:openedv.taobao.com
- ******************************************************************************
+ *
+ * 架构分层:
+ *   - BSP 驱动层  (components/BSP/):   MYIIC / XL9555 / LED / RGBLCD / TOUCH / MPU6050 / PEDOMETER
+ *   - 服务层      (main/service/):     led_service（呼吸灯）, step_service（50Hz 采样与计步）
+ *   - 数据桥接层  (main/APP/ui/app_data): 线程安全数据快照，隔离传感器服务与 UI
+ *   - 界面应用层  (main/APP/):         lvgl_demo（LVGL 移植）+ APP/ui（6 页面 + 弹窗）
+ *
+ * 硬件总线分配（以 DNESP32S3 + 4.3 寸 RGB 屏实物为准）:
+ *   - I2C0 (SDA=IO41, SCL=IO42): 板载 XL9555(@0x20，控制背光/触摸复位/按键)
+ *   - I2C1 (SDA=IO39/P1-17, SCL=IO38/P1-18): 触摸 GT9xxx(@0x14) + 外接 MPU6050(@0x68/0x69)
+ *   - LED0 (IO1): LEDC 硬件 PWM + Gamma 校正呼吸灯
+ *
+ ****************************************************************************************************
  */
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "esp_err.h"
+#include "esp_log.h"
 #include "nvs_flash.h"
-#include <stdio.h>
+
+#include "myiic.h"
+#include "xl9555.h"
+#include "app_data.h"
+#include "led_service.h"
+#include "step_service.h"
 #include "lvgl_demo.h"
-#include "led.h"
-#include "mpu6050_test.h"
 
+static const char *TAG = "main";
 
-/**
- * @brief       程序入口
- * @param       无
- * @retval      无
- */
 void app_main(void)
 {
     esp_err_t ret;
 
-    ret = nvs_flash_init();     /* 初始化NVS */
+    /* 1. 初始化 NVS（供后续设置项持久化使用） */
+    ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
-    /* ---------------- LED0: GPIO1, LEDC 硬件 PWM ---------------- */
-    led_init();                 /* 配置 LEDC 定时器与通道, 初始全灭 */
+    /* 2. 统一初始化板级总线与 IO 扩展（必须在 LCD/触摸/传感器任务启动之前完成） */
+    ESP_ERROR_CHECK(myiic_init());      /* I2C0: 板载总线（IO41/IO42） */
+    ESP_ERROR_CHECK(xl9555_init());     /* XL9555 @0x20: LCD 背光、触摸复位、板载按键 */
+    ESP_ERROR_CHECK(myiic1_init());     /* I2C1: 共享总线（IO38/IO39 -> 触摸 + MPU6050） */
+    myiic1_scan();                      /* 上电扫描 I2C1 在线设备，便于排查接线 */
 
-    /* 开机指示: 亮起再熄灭各 600ms, 没有屏幕时用来确认 LED 驱动已生效。
-     * 不需要这一提示可以删掉下面两行。 */
-    led_fade_to(LED0_BRIGHT_MAX, 600);
-    led_fade_to(0, 600);
+    /* 3. 初始化线程安全数据桥（隔离底层服务与 LVGL 界面） */
+    app_data_init();
 
-    /* ---------------- MPU6050: I2C1, SCL=IO38 / SDA=IO39 ---------------- */
-    /* 独立任务: 先扫描总线, 扫到 0x68 才初始化, 之后每 100ms 打印一次数据。
-     * 没接传感器也不会卡住启动, 每 2s 重扫一次, 方便边接线边看串口。 */
-    mpu6050_test_start();
+    /* 4. 启动后台业务服务 */
+    led_service_start();                /* 呼吸灯后台服务（GPIO1 LEDC PWM） */
+    step_service_start();               /* 50 Hz MPU6050 + 计步服务 -> 单向写入 app_data */
 
-    /* ---------------- LVGL 主循环(内部 while(1), 永不返回) ---------------- */
-    /* 必须放在最后: 一旦进入就不会再回来 */
+    /* 5. 启动界面（无屏模式下跳过 RGBLCD/触摸初始化，避免占用 IO4/IO5） */
+#if BOARD_HEADLESS_MPU_IO4_IO5
+    ESP_LOGI(TAG, "Headless mode (BOARD_HEADLESS_MPU_IO4_IO5=1): I2C1 on IO4(SCL)/IO5(SDA), LCD/LVGL skipped");
+#else
+    ESP_LOGI(TAG, "SmartHealthBand services started, launching LVGL UI...");
     lvgl_demo();
+#endif
 }
