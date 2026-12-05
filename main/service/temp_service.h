@@ -43,11 +43,26 @@ extern "C" {
 #define TEMP_SERVICE_VALID_MIN_X10      200     /* 20.0 ℃ */
 #define TEMP_SERVICE_VALID_MAX_X10      420     /* 42.0 ℃ */
 
-/** 变化率上限（0.1 ℃/秒）：人体皮温不可能比这更快 */
-#define TEMP_SERVICE_RATE_MAX_X10_S     10      /* 1.0 ℃/s */
+/**
+ * @brief 变化率上限（0.1 ℃/秒）
+ * @note  实测手指捏住传感器时升温速率可达 1.5~2.5 ℃/s，原值 10（1 ℃/s）过低，
+ *        会导致每帧都被判为野值而卡住不更新。取 30（3 ℃/s）既能通过真实的
+ *        接触升温，又能挡住 0xFFFF/0x0000 那类几十度的垃圾帧。
+ */
+#define TEMP_SERVICE_RATE_MAX_X10_S     30      /* 3.0 ℃/s */
 
-/** 一阶低通系数：1 Hz 采样下时间常数约 4 秒 */
-#define TEMP_SERVICE_EMA_ALPHA          0.20f
+/**
+ * @brief 一阶低通系数（慢档）：信号平稳时用，1 Hz 下时间常数约 6 秒
+ * @note  配合下面的快档实现自适应滤波：
+ *        平稳时强平滑抑制噪声，检测到明显变化时切快档快速跟随。
+ */
+#define TEMP_SERVICE_EMA_ALPHA_SLOW     0.15f
+
+/** 一阶低通系数（快档）：检测到突变时用，1 Hz 下时间常数约 0.4 秒 */
+#define TEMP_SERVICE_EMA_ALPHA_FAST     0.70f
+
+/** 快慢档切换门限（0.1 ℃）：与滤波值差超过 0.3 ℃ 即认为发生突变 */
+#define TEMP_SERVICE_EMA_FAST_GATE_X10  3
 
 /** 传感器离线时的重连间隔（ms） */
 #define TEMP_SERVICE_RETRY_MS           5000

@@ -88,20 +88,25 @@ static bool temp_filter(int16_t raw_x10, int16_t *out)
         return false;
     }
 
-    /* ---- ② 变化率校验：1 秒内跳变超过 1 ℃ 判为野值 ---- */
+    /* ---- ② 变化率限制：超过上限时改为"限速跟随"，不再丢弃整帧 ----
+     * 原实现直接 return false，而 last_good 只在通过时更新，
+     * 一旦真实温度变化快于门限（例如手指捏住传感器，约 2 ℃/s），
+     * 差值会越拉越大，此后每一帧都被判为野值，温度会卡住不动。
+     * 改为：把本帧值钳到"上一有效值 ± 允许步长"，即按最大速率跟随，
+     * 既能跟上真实变化，又能挡住几十度的垃圾帧。 */
     if (s_has_last)
     {
         int32_t d = (int32_t)raw_x10 - s_last_good;
 
-        if (d < 0)
-        {
-            d = -d;
-        }
-
         if (d > TEMP_SERVICE_RATE_MAX_X10_S)
         {
+            raw_x10 = (int16_t)(s_last_good + TEMP_SERVICE_RATE_MAX_X10_S);
+            s_res.reject_rate++;            /* 记一次"被限速"，但仍正常输出 */
+        }
+        else if (d < -TEMP_SERVICE_RATE_MAX_X10_S)
+        {
+            raw_x10 = (int16_t)(s_last_good - TEMP_SERVICE_RATE_MAX_X10_S);
             s_res.reject_rate++;
-            return false;
         }
     }
 
@@ -125,7 +130,9 @@ static bool temp_filter(int16_t raw_x10, int16_t *out)
         mid = median3(s_hist[0], s_hist[1], s_hist[2]);
     }
 
-    /* ---- ④ 一阶低通 ---- */
+    /* ---- ④ 自适应一阶低通 ----
+     * 平稳时用慢档（强平滑、不抖）；检测到明显变化时切快档（快速跟随）。
+     * 这样既解决了"手放上去要等十几秒"，又不会让静止读数变得毛躁。 */
     if (!s_ema_valid)
     {
         s_ema_x10   = mid;
@@ -133,7 +140,14 @@ static bool temp_filter(int16_t raw_x10, int16_t *out)
     }
     else
     {
-        float y = (float)s_ema_x10 + TEMP_SERVICE_EMA_ALPHA * ((float)mid - (float)s_ema_x10);
+        float diff = (float)mid - (float)s_ema_x10;
+        float adiff = (diff >= 0.0f) ? diff : -diff;
+
+        float alpha = (adiff > (float)TEMP_SERVICE_EMA_FAST_GATE_X10)
+                      ? TEMP_SERVICE_EMA_ALPHA_FAST
+                      : TEMP_SERVICE_EMA_ALPHA_SLOW;
+
+        float y = (float)s_ema_x10 + alpha * diff;
 
         s_ema_x10 = (int16_t)((y >= 0.0f) ? (y + 0.5f) : (y - 0.5f));
     }
