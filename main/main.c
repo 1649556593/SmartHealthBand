@@ -28,6 +28,7 @@
 #include "app_data.h"
 #include "led_service.h"
 #include "step_service.h"
+#include "temp_service.h"
 #include "lvgl_demo.h"
 
 static const char *TAG = "main";
@@ -56,6 +57,7 @@ void app_main(void)
     /* 4. 启动后台业务服务 */
     led_service_start();                /* 呼吸灯后台服务（GPIO1 LEDC PWM） */
     step_service_start();               /* 50 Hz MPU6050 + 计步服务 -> 单向写入 app_data */
+    temp_service_start();               /* 1 Hz TMP117  + 体温服务 -> 单向写入 app_data */
 
     /* 5. 启动界面（无屏模式下跳过 RGBLCD/触摸初始化，避免占用 IO4/IO5） */
 #if BOARD_HEADLESS_MPU_IO4_IO5

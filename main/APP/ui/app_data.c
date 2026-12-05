@@ -21,6 +21,7 @@ static bool             s_inited = false;       /* 幂等初始化标志 */
 static uint32_t         s_dirty = APP_DIRTY_ALL;/* 数据变更标志 */
 static bool             s_demo_enabled = true;  /* 测试数据开关(未接硬件的模块) */
 static bool             s_real_sport = false;   /* true: 运动步数/步频由真实计步服务写入 */
+static bool             s_real_temp  = false;   /* true: 体温由真实温度服务写入, demo 不覆写 */
 static uint32_t         s_rand = 0x12345678u;   /* 测试数据用的伪随机种子 */
 static uint16_t         s_meas_left_s = 0;      /* 心率测量剩余秒数 */
 static uint8_t          s_sit_notified = 0;    /* 本次久坐是否已经提醒过 */
@@ -519,6 +520,17 @@ void app_data_set_real_sport(bool en)
 }
 
 /**
+ * @brief   标记体温是否由真实温度服务驱动
+ * @param   en : true 则 demo_tick 不再生成随机体温, 保留 TMP117 写入的真实值
+ */
+void app_data_set_real_temp(bool en)
+{
+    app_data_lock();
+    s_real_temp = en;
+    app_data_unlock();
+}
+
+/**
  * @brief   生成一秒钟的测试数据
  * @note    由界面任务的 1 s 定时器调用。接入真实传感器后把 s_demo_enabled 置 false,
  *          或者直接删掉对本函数的调用即可。
@@ -590,7 +602,8 @@ void app_data_demo_tick(void)
         s_dirty |= APP_DIRTY_HR;
     }
 
-    /* ---- 4. 体温: 在基线附近缓慢漂移 ---- */
+    /* ---- 4. 体温: 仅在未接入真实温度服务时生成模拟值 ---- */
+    if (!s_real_temp)
     {
         int16_t t = s_data.temp_x10 + (int16_t)data_rand(3) - 1;
 

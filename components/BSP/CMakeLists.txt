@@ -3,6 +3,7 @@ set(src_dirs
             MPU6050
             MYIIC
             PEDOMETER
+            TMP117
             XL9555
             RGBLCD
             TOUCH)
@@ -12,6 +13,7 @@ set(include_dirs
             MPU6050
             MYIIC
             PEDOMETER
+            TMP117
             XL9555
             RGBLCD
             TOUCH)
