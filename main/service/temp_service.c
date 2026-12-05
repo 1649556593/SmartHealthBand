@@ -44,9 +44,10 @@ static int16_t  s_hist[3]     = {0};        /* 中值窗口 */
 static uint8_t  s_hist_cnt    = 0;
 static int16_t  s_ema_x10     = 0;          /* 低通输出（皮肤温度） */
 static bool     s_ema_valid   = false;
-static int16_t  s_last_good   = 0;          /* 上一帧有效原始值，用于变化率判断 */
-static bool     s_has_last    = false;
-static int16_t  s_offset_x10  = TEMP_SERVICE_OFFSET_X10_DEFAULT;
+static int16_t  s_last_good     = 0;        /* 上一帧有效原始值，用于变化率判断 */
+static bool     s_has_last      = false;
+static uint8_t  s_rate_consec   = 0;        /* 连续变化率超限帧数：>=3 说明真实大幅升温/降温，放行重同步 */
+static int16_t  s_offset_x10    = TEMP_SERVICE_OFFSET_X10_DEFAULT;
 
 /* ================================ 内部工具 ================================ */
 
@@ -88,7 +89,8 @@ static bool temp_filter(int16_t raw_x10, int16_t *out)
         return false;
     }
 
-    /* ---- ② 变化率校验：1 秒内跳变超过 1 ℃ 判为野值 ---- */
+    /* ---- ② 变化率校验：1 秒内跳变超过 1 ℃ 判为野值；
+     * 若连续 3 帧均如此，说明温度真实跃变（如戴上手腕/手指触碰测试），自动重同步避免锁死 ---- */
     if (s_has_last)
     {
         int32_t d = (int32_t)raw_x10 - s_last_good;
@@ -100,8 +102,20 @@ static bool temp_filter(int16_t raw_x10, int16_t *out)
 
         if (d > TEMP_SERVICE_RATE_MAX_X10_S)
         {
-            s_res.reject_rate++;
-            return false;
+            s_rate_consec++;
+            if (s_rate_consec < 3)
+            {
+                s_res.reject_rate++;
+                return false;
+            }
+            /* 连续 3 帧稳定在新温度，重同步滤波基线 */
+            s_hist_cnt    = 0;
+            s_ema_valid   = false;
+            s_rate_consec = 0;
+        }
+        else
+        {
+            s_rate_consec = 0;
         }
     }
 
@@ -171,29 +185,44 @@ static void temp_task(void *arg)
         {
             if (tmp117_init() != ESP_OK)
             {
+                if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
                 s_res.sensor_online = false;
                 s_res.valid         = false;
                 s_res.retry_cnt++;
+                if (s_lock != NULL) xSemaphoreGive(s_lock);
                 vTaskDelay(pdMS_TO_TICKS(TEMP_SERVICE_RETRY_MS));
                 continue;
             }
 
-            /* 重连成功：清空滤波历史，避免用旧数据算出野值 */
-            s_hist_cnt  = 0;
-            s_ema_valid = false;
-            s_has_last  = false;
+            /* 重连成功：清空滤波历史并重置周期基线，避免 vTaskDelayUntil 突发补跑 */
+            if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_hist_cnt    = 0;
+            s_ema_valid   = false;
+            s_has_last    = false;
+            s_rate_consec = 0;
+            if (s_lock != NULL) xSemaphoreGive(s_lock);
+            last_wake = xTaskGetTickCount();
             ESP_LOGI(TAG, "TMP117 reconnected at 0x%02X", tmp117_get_addr());
         }
 
         /* ---- 读一帧 ---- */
         if (tmp117_read_x10(&skin_x10) != ESP_OK)
         {
+            if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
             s_res.reject_comm++;
             s_res.sensor_online = false;
             s_res.valid         = false;
+            if (s_lock != NULL) xSemaphoreGive(s_lock);
             vTaskDelay(pdMS_TO_TICKS(TEMP_SERVICE_PERIOD_MS));
+            last_wake = xTaskGetTickCount();
             continue;
         }
+
+        int16_t display_x10 = 0;
+        bool    valid_frame = false;
+        temp_service_result_t snap;
+
+        if (s_lock != NULL) xSemaphoreTake(s_lock, portMAX_DELAY);
 
         s_res.sensor_online = true;
         s_res.raw_x10       = skin_x10;
@@ -203,20 +232,27 @@ static void temp_task(void *arg)
 
         if (temp_filter(skin_x10, &filtered))
         {
-            int16_t display_x10 = temp_apply_offset(filtered);
+            display_x10 = temp_apply_offset(filtered);
+            valid_frame = true;
 
             s_res.skin_x10 = filtered;
             s_res.temp_x10 = display_x10;
             s_res.valid    = true;
             s_res.ok_cnt++;
-
-            /* ---- 写入数据桥，界面自动刷新 ---- */
-            app_data_set_body_temp(display_x10);
         }
         else
         {
             /* 本帧被丢弃：保持上一次显示值，不写 app_data */
             s_res.valid = false;
+        }
+
+        snap = s_res;
+        if (s_lock != NULL) xSemaphoreGive(s_lock);
+
+        if (valid_frame)
+        {
+            /* ---- 写入数据桥，界面自动刷新 ---- */
+            app_data_set_body_temp(display_x10);
         }
 
         /* ---- 周期性打印温度链路，便于串口直接监视 ---- */
@@ -226,14 +262,14 @@ static void temp_task(void *arg)
             char b_raw[10], b_skin[10], b_out[10];
 
             ESP_LOGI(TAG, "raw=%sC skin=%sC out=%sC | ok=%lu rng=%lu rate=%lu comm=%lu%s",
-                     fmt_x10(s_res.raw_x10,  b_raw,  sizeof(b_raw)),
-                     fmt_x10(s_res.skin_x10, b_skin, sizeof(b_skin)),
-                     fmt_x10(s_res.temp_x10, b_out,  sizeof(b_out)),
-                     (unsigned long)s_res.ok_cnt,
-                     (unsigned long)s_res.reject_range,
-                     (unsigned long)s_res.reject_rate,
-                     (unsigned long)s_res.reject_comm,
-                     (s_res.sensor_online ? "" : " [OFFLINE]"));
+                     fmt_x10(snap.raw_x10,  b_raw,  sizeof(b_raw)),
+                     fmt_x10(snap.skin_x10, b_skin, sizeof(b_skin)),
+                     fmt_x10(snap.temp_x10, b_out,  sizeof(b_out)),
+                     (unsigned long)snap.ok_cnt,
+                     (unsigned long)snap.reject_range,
+                     (unsigned long)snap.reject_rate,
+                     (unsigned long)snap.reject_comm,
+                     (snap.sensor_online ? "" : " [OFFLINE]"));
         }
 
         /* 交给 FreeRTOS 调度，保证周期准确（不用 vTaskDelay 以免累积误差） */

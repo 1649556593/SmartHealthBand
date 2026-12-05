@@ -168,7 +168,11 @@ uint8_t tmp117_scan(void)
 
     for (addr = TMP117_ADDR_MIN; addr <= TMP117_ADDR_MAX; addr++)
     {
-        if (i2c_master_probe(myiic1_bus_handle, addr, 50) == ESP_OK)
+        myiic1_lock();
+        esp_err_t probe_ret = i2c_master_probe(myiic1_bus_handle, addr, 50);
+        myiic1_unlock();
+
+        if (probe_ret == ESP_OK)
         {
             ESP_LOGI(tmp117_tag, "  found 0x%02X", addr);
             if (found == 0)
@@ -220,7 +224,7 @@ esp_err_t tmp117_init(void)
         {
             .dev_addr_length = I2C_ADDR_BIT_LEN_7,
             .device_address  = s_tmp117_addr,
-            .scl_speed_hz    = 100000,      /* 100 kHz：杜邦线上更稳 */
+            .scl_speed_hz    = IIC1_SPEED_CLK,  /* 与 I2C1 共享总线统一 100 kHz */
         };
 
         ret = i2c_master_bus_add_device(tmp117_bus_handle, &dev_conf, &tmp117_handle);
