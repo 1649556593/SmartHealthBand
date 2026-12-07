@@ -1,85 +1,94 @@
-# SmartHealthBand（ESP32-S3 智能健康手环）
+# SmartHealthBand
 
-基于正点原子 **DNESP32S3（ESP32-S3 N16R8）+ 4.3 寸 RGB 电容触摸屏** 的智能健康手环工程，采用 **ESP-IDF v5.3.5 + FreeRTOS + LVGL 8.4.0** 分层架构。
+**ESP32-S3 健康手环原型** · ESP-IDF · FreeRTOS · LVGL
 
----
+基于 DNESP32S3（ESP32-S3 N16R8）与 4.3 英寸 RGB 电容触摸屏的嵌入式健康界面项目。工程将板级驱动、后台服务、线程安全数据层和六页面 UI 分开，便于逐步接入真实传感器。当前仍是开发板原型，界面中的部分健康数据由演示逻辑生成。
 
-## 1. 当前已跑通功能与预留模块
+## 项目状态
 
-| 模块 | 状态 | 位置 | 说明 |
-|---|---|---|---|
-| 4.3 寸 RGB 屏（800×480 `0x4384`）+ GT1158 触摸 | ✅ 已上板验证 | `components/BSP/RGBLCD/`、`TOUCH/`、`XL9555/` | 双缓存 PSRAM 刷新、无屏安全回退 |
-| 呼吸灯（LEDC PWM + Gamma 校正） | ✅ 已上板验证 | `components/BSP/LED/`、`main/service/led_service.*` | 独立低优先级后台任务，不阻塞 UI |
-| MPU6050 采集 + 50 Hz 计步算法 | ✅ 已上板验证 | `components/BSP/MPU6050/`、`PEDOMETER/`、`main/service/step_service.*` | 共享 `I2C1` 统一 100 kHz + 互斥锁 + 异常零帧过滤 |
-| 六页面健康手环 UI + 弹窗框架 | ✅ 已上板验证 | `main/APP/lvgl_demo.*`、`main/APP/ui/` | 表盘 / 运动 / 心率血氧 / 体温 / 久坐 / 设置 + 久坐提醒弹窗 |
-| 温度传感器（TMP117 / DS18B20） | 🟡 已预留 UI 与数据接口 | `app_data_set_body_temp()`、`ui_page_temp.c` | 待补 `BSP/` 驱动与 `service/` 采集任务 |
-| 心率血氧（MAX30102） | 🟡 已预留 UI 与数据接口 | `app_data_set_heart_rate()`、`ui_page_hr.c` | 待补 `BSP/` 驱动与 `service/` 采集任务 |
-| 震动马达 PWM + 久坐状态机 + NVS 设置 | 🟡 已预留 UI 与数据接口 | `ui_page_sedentary.c`、`ui_page_settings.c`、`ui_popup.c` | 马达震动时可调用 `step_service_mute()` 屏蔽误计步 |
+| 模块 | 当前状态 | 代码依据 |
+| --- | --- | --- |
+| RGB 屏、GT9xxx 触摸、六页面 LVGL 界面 | 已实现；原 README 记录上板验证 | `components/BSP/RGBLCD/`、`TOUCH/`、`main/APP/ui/` |
+| LEDC 呼吸灯 | 已实现；原 README 记录上板验证 | `components/BSP/LED/`、`main/service/led_service.c` |
+| MPU6050 采样与计步 | 已接入服务；原 README 记录上板验证 | `components/BSP/MPU6050/`、`PEDOMETER/`、`main/service/step_service.c` |
+| TMP117 温度 | 驱动和 1 Hz 服务已接入启动流程；实际读数取决于传感器在线状态 | `components/BSP/TMP117/`、`main/service/temp_service.c`、`main/main.c` |
+| MAX30102 心率与血氧 | 仅有 UI 和数据接口；当前测量结果由演示数据生成 | `main/APP/ui/app_data.c`、`ui_page_hr.c` |
+| 久坐提醒 | UI/数据状态逻辑已实现；当前计时可由演示数据驱动 | `app_data.c`、`ui_page_sedentary.c` |
+| 震动马达 | 尚未接入硬件驱动；设置页中的震动强度是数据项 | `app_data.c`、`ui_page_settings.c` |
+| NVS 设置持久化 | 已初始化 NVS，设置项持久化仍待完成 | `main/main.c` |
 
----
+TMP117 已有驱动与服务，不能再称作“仅预留”；但源码不能证明在所有板卡上测温成功。MAX30102 和震动马达则不能作为已完成硬件功能展示。
 
-## 2. 工程分层结构与规范
+## 架构
+
+```mermaid
+flowchart LR
+    A[ESP32-S3 外设<br/>I2C / LEDC / RGB LCD] --> B[BSP 驱动与计步算法]
+    B --> C[FreeRTOS 服务<br/>LED / 计步 / 温度]
+    C --> D[app_data<br/>互斥锁、快照、变更标志]
+    D --> E[LVGL 8 UI<br/>表盘 / 运动 / 心率血氧 / 体温 / 久坐 / 设置]
+    F[演示数据<br/>未接硬件的模块] --> D
+```
+
+`main/main.c` 初始化 NVS、I2C 总线和数据层，再启动后台服务与 UI。传感器服务单向写入 `app_data`，界面读取快照，不直接访问驱动。`BOARD_HEADLESS_MPU_IO4_IO5` 可切换无屏调试路径。
+
+## 功能与技术
+
+- **屏幕交互**：LVGL 8.4 界面、GT9xxx 触摸、表盘与五个功能页，含主题、字库和弹窗组件。
+- **运动数据**：MPU6050 以 50 Hz 采样，计步服务更新步数与步频；距离与热量由经验公式估算。
+- **温度数据**：TMP117 经共享 I2C 总线读取，由独立服务更新数据层；设备缺席时会重试。界面不应把演示值当成真实测量值。
+- **任务隔离**：FreeRTOS 后台任务负责采样与 LED 效果，LVGL 只处理显示和交互。
+- **线程安全数据桥**：`app_data` 用互斥锁和快照隔离传感器写入与 UI 读取，并用变更标志触发界面更新。
+
+技术栈：**ESP32-S3、ESP-IDF v5.3.5、FreeRTOS、LVGL 8.4、C、CMake**。版本来自仓库配置及原有文档；迁移到其他版本时应重新编译验证。
+
+## 目录结构
 
 ```text
 SmartHealthBand/
-├── CMakeLists.txt
-├── partitions-16MiB.csv          # 16 MB Flash 分区表（factory 1.9 MB）
-├── sdkconfig                     # ESP-IDF 5.3.5（8MB PSRAM / LVGL 128KB 堆 / 主栈 8KB）
-├── components/
-│   └── BSP/                      # 板级硬件驱动与纯算法层（严禁出现 lv_* API）
-│       ├── MYIIC/                # I2C0(板载) + I2C1(共享总线/互斥锁/扫描) 统一管理
-│       ├── XL9555/               # IO 扩展 @0x20（背光、触摸复位、KEY0~KEY3）
-│       ├── LED/                  # GPIO1 LEDC-PWM 呼吸灯驱动
-│       ├── RGBLCD/               # 4.3 寸 RGB 并口屏驱动
-│       ├── TOUCH/                # GT9xxx 电容触摸驱动（复用 I2C1）
-│       ├── MPU6050/              # MPU6050/MPU6500 六轴驱动（复用 I2C1）
-│       └── PEDOMETER/            # 纯 C 计步算法（无 ESP-IDF/LVGL 依赖）
+├── components/BSP/
+│   ├── MYIIC/、XL9555/         # I2C 总线与 IO 扩展
+│   ├── RGBLCD/、TOUCH/         # 显示与触摸
+│   ├── LED/、MPU6050/          # LED 与惯性传感器
+│   ├── PEDOMETER/              # 计步算法
+│   └── TMP117/                 # 温度传感器驱动
 ├── main/
-│   ├── main.c                    # 系统总入口：NVS → 总线/XL9555 → 数据桥 → 后台服务 → UI
-│   ├── service/                  # 业务与传感器服务层（严禁出现 lv_* 或直接操作 GPIO 寄存器）
-│   │   ├── led_service.{h,c}     # 呼吸灯后台服务
-│   │   └── step_service.{h,c}    # 50 Hz 采样 + 计步 + 同步到 app_data
-│   └── APP/                      # LVGL 移植与界面层（ui/ 内严禁调用传感器/I2C 驱动）
-│       ├── lvgl_demo.{h,c}       # LVGL 显示/触摸/1 ms 时基适配
-│       └── ui/                   # 六页面、弹窗、主题、字库及唯一数据桥 app_data.{h,c}
-├── tools/
-│   ├── idf.cmd                   # 一键进入 ESP-IDF 5.3.5 命令行
-│   ├── gen_font.py               # 中文字库/大数字字库生成脚本
-│   └── gen_heart_img.py          # 心形位图生成脚本
-└── docs/                         # 开发分工指南、团队约定与排障记录
+│   ├── main.c                  # 初始化与服务启动
+│   ├── service/                # LED、计步、温度服务
+│   └── APP/
+│       ├── lvgl_demo.c         # LVGL 显示与触摸适配
+│       └── ui/                 # 六页面、弹窗、主题、app_data
+├── tools/                      # ESP-IDF 环境与素材生成脚本
+├── docs/                       # 开发记录与分工
+└── sdkconfig                   # 当前板卡配置
 ```
 
-**跨层约束**：
-- `main/APP/ui/` 只能通过 `app_data` 读写快照，禁止直接包含传感器驱动或 `i2c_master_*`；
-- `components/BSP/` 禁止包含 `lvgl.h` 或调用 `lv_*`；
-- `main/service/` 负责驱动调度与算法运行，单向调用 `app_data_set_*()` 推送数据给 UI。
+## 硬件与运行
 
----
+默认目标为 DNESP32S3（ESP32-S3 N16R8）及 4.3 英寸 RGB 触摸屏。MPU6050 与 TMP117 使用共享 I2C1 总线，接线与地址请以 `components/BSP/MYIIC/`、各传感器驱动及实际板卡为准。未接入 TMP117 时，服务会重试，不能将界面上的温度数字视作有效测量结果。
 
-## 3. 实物硬件接线表（依据《DNESP32S3 硬件参考手册 V1.0》）
+安装 ESP-IDF v5.3.5 并进入已配置的环境后，在仓库根目录执行：
 
-| 外设 | 开发板引脚 / 接口 | 备注 |
-|---|---|---|
-| 4.3 寸 RGB 屏 + 触摸 | 板载 `J1 (RGBLCD)` 排线座 | 占用 `IO4(DE)/IO5(CLK)` 等 18 脚及触摸 `IO38/39/40` |
-| 板载 XL9555（背光/复位/按键） | 板载 `I2C0`（`IO41=SDA`、`IO42=SCL`） | 内部总线，未引出排针 |
-| 板载呼吸灯 LED0 | `IO1` | LEDC 硬件 PWM，低电平点亮 |
-| MPU6050（GY-521） | **`I2C1`：`IO38(P1-18)=SCL`、`IO39(P1-17)=SDA`** | 经面包板与触摸 `0x14` 共用，地址 `0x68/0x69`，100 kHz |
-| I2C 温度/心率传感器（后续） | 并联到面包板 **`IO38(SCL)` / `IO39(SDA)`** | TMP117(`0x48`) / MAX30102(`0x57`)；若是 DS18B20 可插板载 `U4(IO0)` |
-| 震动马达 PWM 控制（后续） | 推荐 **`IO13 (P5-2, SPI_MISO)`**（不插 TF 卡/SPI 屏时完全空闲） | 必须经 MOS 管/三极管驱动，严禁 GPIO 直驱 |
-| 电源与稳压模块 | 开发板走 USB 供电；外设可由面包板稳压电源供 `3.3V/5V` | **两边必须 `GND` 共地，严禁把两路 `VCC` 正极直接对接** |
+```bash
+idf.py build
+idf.py -p <串口号> flash monitor
+```
 
-> 如需临时断开 RGB 屏用 `IO4/IO5` 单测 MPU6050，可将 `components/BSP/MYIIC/myiic.h` 中的 `BOARD_HEADLESS_MPU_IO4_IO5` 设为 `1`（默认 `0` 为完整带屏模式）。
+Windows 可使用仓库的 `tools/idf.cmd` 进入项目原先配置的 ESP-IDF 环境。修改目标芯片或 `sdkconfig` 前先备份当前配置；具体串口号按设备管理器或系统枚举结果填写。若新增中文字符，可运行 `python tools/gen_font.py` 更新字库后再编译。
 
----
+## 开发路线与限制
 
-## 4. 编译与烧录
+1. 接入 MAX30102 采集与信号质量评估，替换心率、血氧演示数据，并做实物校准。
+2. 接入震动马达驱动，把久坐弹窗与真实提醒动作连接起来。
+3. 将设置项写入 NVS，并补充断电恢复验证。
+4. 区分真实测量、传感器离线与演示数据状态，避免 UI 混淆来源。
 
-1. 运行 `tools\idf.cmd` 进入 ESP-IDF v5.3.5 环境（不要直接用 PowerShell 跑 `export.ps1`）。
-2. 编译与烧录（把 `COM7` 改为设备管理器实际端口号）：
-   ```cmd
-   idf.py build
-   idf.py -p COM7 flash monitor
-   ```
-3. **注意事项**：
-   - 不要运行 `idf.py set-target esp32s3`（会冲掉已配置好的 `sdkconfig`）；
-   - 新增 UI 中文字符后，需先运行 `python tools/gen_font.py` 重新生成子集字库再编译。
+当前项目不是医疗设备；心率、血氧演示值和经验估算的运动数据不应用于健康决策。
+
+## 项目画面
+
+仓库尚无可直接引用的授权截图。可在此补充实物照片、表盘、运动页和温度页截图，并标注硬件版本与数据来源。
+
+## 致谢与许可
+
+感谢 ESP-IDF、FreeRTOS、LVGL 及相关开发板与传感器资料的维护者。仓库包含第三方 BSP 代码，复用时应核查各文件的版权声明。根目录当前没有统一 `LICENSE` 文件；在维护者明确授权前，请勿推定整个项目采用某种开源许可证。
